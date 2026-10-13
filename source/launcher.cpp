@@ -148,25 +148,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE,
                processInfo.dwProcessId);
     HANDLE readyEvent = CreateEventW(nullptr, TRUE, FALSE, readyEventName);
 
-    wchar_t startupInfoName[96];
-    swprintf_s(startupInfoName, L"Local\\ToolbagChineseStartup_%lu",
-               processInfo.dwProcessId);
-    HANDLE startupMapping = CreateFileMappingW(
-        INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(DWORD),
-        startupInfoName);
-    DWORD* sharedMainThreadId = startupMapping
-        ? static_cast<DWORD*>(MapViewOfFile(startupMapping, FILE_MAP_WRITE,
-                                            0, 0, sizeof(DWORD)))
-        : nullptr;
-    if (sharedMainThreadId) *sharedMainThreadId = processInfo.dwThreadId;
-
     const SIZE_T dllPathBytes = (dllPath.size() + 1) * sizeof(wchar_t);
     void* remoteDllPath = VirtualAllocEx(processInfo.hProcess, nullptr, dllPathBytes,
                                          MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
 
     SIZE_T written = 0;
-    const bool startupInfoReady = sharedMainThreadId != nullptr;
-    const bool dllPathWritten = readyEvent && startupInfoReady && remoteDllPath &&
+    const bool dllPathWritten = readyEvent && remoteDllPath &&
         WriteProcessMemory(processInfo.hProcess, remoteDllPath, dllPath.c_str(),
                            dllPathBytes, &written) && written == dllPathBytes;
 
@@ -204,11 +191,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE,
         wchar_t detail[640] = {};
         swprintf_s(detail,
             L"汉化加载失败，已取消本次 Toolbag 启动。原程序文件未修改。\n\n"
-            L"诊断：事件=%s，主线程信息=%s，内存=%s，写入=%s，"
+            L"诊断：事件=%s，内存=%s，写入=%s，"
             L"远程地址=%s，远程线程=%s，"
             L"远程等待=0x%08lX，加载结果=0x%08lX，Hook 等待=0x%08lX。",
             readyEvent ? L"成功" : L"失败",
-            startupInfoReady ? L"成功" : L"失败",
             remoteDllPath ? L"成功" : L"失败",
             dllPathWritten ? L"成功" : L"失败",
             loadLibrary ? L"成功" : L"失败",
@@ -221,8 +207,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE,
     // failure path terminates the child, so let process teardown reclaim it.
     if (remoteDllPath && remoteWaitResult == WAIT_OBJECT_0)
         VirtualFreeEx(processInfo.hProcess, remoteDllPath, 0, MEM_RELEASE);
-    if (sharedMainThreadId) UnmapViewOfFile(sharedMainThreadId);
-    if (startupMapping) CloseHandle(startupMapping);
     if (readyEvent) CloseHandle(readyEvent);
     CloseHandle(processInfo.hThread);
     CloseHandle(processInfo.hProcess);

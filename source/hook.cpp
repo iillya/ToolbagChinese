@@ -13,7 +13,6 @@
 // ============================================================================
 
 #include <Windows.h>
-#include <Shellapi.h>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -22,10 +21,8 @@
 #include <vector>
 #include <algorithm>
 #include <utility>
-#include <climits>
 #include <cstdio>
 #include <cstring>
-#include <cmath>
 #include <wchar.h>
 #include "Zydis.h"
 #include "translation_dictionary.h"
@@ -46,7 +43,6 @@ using FontMeasureFn   = void(__fastcall*)(void*, float*, float*, const char*, in
 static HMODULE          g_hookModule = nullptr;
 static FontCompileFn    g_originalFontCompile[2] = {};
 static FontMeasureFn    g_originalFontMeasure = nullptr;
-static int g_menuFontHeight = 14;
 
 struct TransparentStringHash {
     using is_transparent = void;
@@ -65,34 +61,6 @@ using StringMap = std::unordered_map<std::string, std::string,
 static StringMap        g_translations;
 static StringMap        g_paddedTranslationCache;
 static std::mutex       g_translationCacheMutex;
-
-static HWND             g_authorWindow = nullptr;
-static HWND             g_gitHubWindow = nullptr;
-static HWND             g_toolbagWindow = nullptr;
-static DWORD            g_toolbagMainThreadId = 0;
-static int              g_authorX = INT_MIN;
-static int              g_authorY = INT_MIN;
-static int              g_authorWidth = 0;
-static int              g_authorHeight = 0;
-static int              g_gitHubX = INT_MIN;
-static int              g_gitHubWidth = 0;
-static HWINEVENTHOOK    g_locationEventHook = nullptr;
-static HWINEVENTHOOK    g_minimizeEventHook = nullptr;
-static HWINEVENTHOOK    g_visibilityEventHook = nullptr;
-
-static const wchar_t kAuthorText[] = L"Bilibili 神说要凑数汉化";
-static const wchar_t kAuthorUrl[] =
-    L"https://space.bilibili.com/281243426?spm_id_from=333.1007.0.0";
-static const wchar_t kGitHubText[] = L"GitHub 仓库";
-static const wchar_t kGitHubUrl[] = L"https://github.com/iillya/ToolbagChinese";
-static constexpr COLORREF kLinkTextColor = RGB(102, 170, 255); // #66AAFF
-static constexpr COLORREF kLinkTransparentColor = RGB(1, 2, 3);
-static constexpr DWORD kLinkTransparentDibPixel = 0x00010203;
-
-static bool RenderLinkWindow(HWND window, const wchar_t* text,
-                             int x, int y, int width, int height);
-struct MainWindowCandidate { HWND window = nullptr; LONG64 area = 0; };
-static BOOL CALLBACK FindMainToolbagWindow(HWND window, LPARAM resultValue);
 
 static std::wstring GetModulePath(HMODULE module) {
     std::vector<wchar_t> buffer(1024);
@@ -228,358 +196,6 @@ static void HookFontMeasure(void* instance, float* width, float* height,
     const char* translated = TranslateSafely(text);
     g_originalFontMeasure(instance, width, height, translated,
                           characterLimit, singleLine);
-}
-
-static void PositionLinkWindows() {
-    if (!g_authorWindow || !g_gitHubWindow) return;
-    if (!IsWindow(g_toolbagWindow)) {
-        MainWindowCandidate candidate;
-        EnumWindows(FindMainToolbagWindow,
-                    reinterpret_cast<LPARAM>(&candidate));
-        g_toolbagWindow = candidate.window;
-    }
-    if (!g_toolbagWindow) return;
-    if (!IsWindowVisible(g_toolbagWindow) || IsIconic(g_toolbagWindow)) {
-        ShowWindow(g_authorWindow, SW_HIDE);
-        ShowWindow(g_gitHubWindow, SW_HIDE);
-        return;
-    }
-    RECT client = {};
-    if (!GetClientRect(g_toolbagWindow, &client)) return;
-    POINT origin = {0, 0};
-    if (!ClientToScreen(g_toolbagWindow, &origin)) return;
-    // -------------------------------------------------------------------
-    // Anchor links to the title band using per-window DPI metrics.
-    // -------------------------------------------------------------------
-    UINT dpi = GetDpiForWindow(g_toolbagWindow);
-    if (dpi == 0) {
-        HDC dc = GetDC(nullptr);
-        if (dc) { dpi = GetDeviceCaps(dc, LOGPIXELSY); ReleaseDC(nullptr, dc); }
-    }
-    g_menuFontHeight = MulDiv(14, (int)dpi, 96);           // match menu (14.4)
-    // Attribute 33 is WINDOW_CORNER_PREFERENCE, not caption height. Using
-    // it here shrank the links to 1-3 pixels on Windows 11 rounded windows.
-    const int captionH = (std::max)(0, GetSystemMetricsForDpi(SM_CYCAPTION, dpi));
-    const int height = captionH;
-    const int controlsCenterY = origin.y + captionH / 2;
-    const int windowControlsWidth = MulDiv(150, height, 45);
-    const int controlsLeft = origin.x + client.right - windowControlsWidth;
-    const int margin = MulDiv(8, height, 45);
-    const int gap = MulDiv(14, height, 45);
-    if (height != g_authorHeight || g_authorWidth == 0 || g_gitHubWidth == 0) {
-        HDC dc = GetDC(nullptr);
-        if (dc) {
-            HFONT font = CreateFontW(-g_menuFontHeight, 0, 0, 0,
-                                     FW_NORMAL, FALSE, TRUE, FALSE, DEFAULT_CHARSET,
-                                     OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                     ANTIALIASED_QUALITY, DEFAULT_PITCH,
-                                     L"Microsoft YaHei UI");
-            if (font) {
-                HGDIOBJ oldFont = SelectObject(dc, font);
-                SIZE size = {};
-                if (oldFont && oldFont != HGDI_ERROR) {
-                    if (GetTextExtentPoint32W(
-                            dc, kAuthorText, static_cast<int>(wcslen(kAuthorText)),
-                            &size))
-                        g_authorWidth = size.cx;
-                    if (GetTextExtentPoint32W(
-                            dc, kGitHubText, static_cast<int>(wcslen(kGitHubText)),
-                            &size))
-                        g_gitHubWidth = size.cx;
-                    SelectObject(dc, oldFont);
-                }
-                DeleteObject(font);
-            }
-            ReleaseDC(nullptr, dc);
-        }
-    }
-    if (g_authorWidth <= 0) g_authorWidth = MulDiv(210, height, 45);
-    if (g_gitHubWidth <= 0) g_gitHubWidth = MulDiv(100, height, 45);
-    const int githubX = controlsLeft - g_gitHubWidth - margin;
-    const int x = githubX - gap - g_authorWidth;
-    const int y = controlsCenterY - height / 2;
-    if (x == g_authorX && githubX == g_gitHubX && y == g_authorY &&
-        height == g_authorHeight && IsWindowVisible(g_authorWindow) &&
-        IsWindowVisible(g_gitHubWindow)) return;
-    const bool needsRender = height != g_authorHeight ||
-                             !IsWindowVisible(g_authorWindow) ||
-                             !IsWindowVisible(g_gitHubWindow);
-    g_authorX = x; g_gitHubX = githubX; g_authorY = y; g_authorHeight = height;
-    if (needsRender) {
-        RenderLinkWindow(g_authorWindow, kAuthorText, x, y, g_authorWidth, height);
-        RenderLinkWindow(g_gitHubWindow, kGitHubText, githubX, y,
-                         g_gitHubWidth, height);
-    } else {
-        SetWindowPos(g_authorWindow, HWND_TOP, x, y, g_authorWidth, height,
-                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        SetWindowPos(g_gitHubWindow, HWND_TOP, githubX, y, g_gitHubWidth, height,
-                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    }
-}
-
-static int CalculateTextVerticalOffset(HDC referenceDc, HFONT font,
-                                       const wchar_t* text,
-                                       int width, int height) {
-    if (!referenceDc || !font || !text || width <= 0 || height <= 0) return 0;
-
-    BITMAPINFO bitmapInfo = {};
-    bitmapInfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bitmapInfo.bmiHeader.biWidth = width;
-    bitmapInfo.bmiHeader.biHeight = -height;
-    bitmapInfo.bmiHeader.biPlanes = 1;
-    bitmapInfo.bmiHeader.biBitCount = 32;
-    bitmapInfo.bmiHeader.biCompression = BI_RGB;
-
-    void* pixels = nullptr;
-    HBITMAP bitmap = CreateDIBSection(referenceDc, &bitmapInfo, DIB_RGB_COLORS,
-                                      &pixels, nullptr, 0);
-    HDC memoryDc = CreateCompatibleDC(referenceDc);
-    if (!bitmap || !memoryDc || !pixels) {
-        if (memoryDc) DeleteDC(memoryDc);
-        if (bitmap) DeleteObject(bitmap);
-        return 0;
-    }
-
-    HBITMAP oldBitmap = (HBITMAP)SelectObject(memoryDc, bitmap);
-    if (!oldBitmap || oldBitmap == HGDI_ERROR) {
-        DeleteDC(memoryDc);
-        DeleteObject(bitmap);
-        return 0;
-    }
-    HFONT oldFont = (HFONT)SelectObject(memoryDc, font);
-    if (!oldFont || oldFont == HGDI_ERROR) {
-        SelectObject(memoryDc, oldBitmap);
-        DeleteDC(memoryDc);
-        DeleteObject(bitmap);
-        return 0;
-    }
-    RECT rect = {0, 0, width, height};
-    SetDCBrushColor(memoryDc, kLinkTransparentColor);
-    FillRect(memoryDc, &rect, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-    SetBkMode(memoryDc, TRANSPARENT);
-    SetTextColor(memoryDc, kLinkTextColor);
-    DrawTextW(memoryDc, text, -1, &rect,
-              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-    // A 32-bit BI_RGB DIB stores bytes as B, G, R, 0, while COLORREF stores
-    // them as R, G, B. Compare against the DIB's native DWORD layout.
-    const DWORD* bitmapPixels = static_cast<const DWORD*>(pixels);
-    int inkTop = height;
-    int inkBottom = -1;
-    for (int y = 0; y < height; ++y) {
-        for (int x = 0; x < width; ++x) {
-            if ((bitmapPixels[y * width + x] & 0x00FFFFFF) !=
-                kLinkTransparentDibPixel) {
-                if (y < inkTop) inkTop = y;
-                if (y > inkBottom) inkBottom = y;
-            }
-        }
-    }
-
-    SelectObject(memoryDc, oldFont);
-    SelectObject(memoryDc, oldBitmap);
-    DeleteDC(memoryDc);
-    DeleteObject(bitmap);
-    if (inkBottom < inkTop) return 0;
-
-    // Align the center of the pixels that are actually drawn, including the
-    // underline, with the exact center of Toolbag's 45-DIP menu bar.
-    return (height - 1 - inkTop - inkBottom) / 2;
-}
-
-static bool RenderLinkWindow(HWND window, const wchar_t* text,
-                             int x, int y, int width, int height) {
-    if (!window || !text || width <= 0 || height <= 0) return false;
-    HDC screenDc = GetDC(nullptr);
-    HDC memoryDc = screenDc ? CreateCompatibleDC(screenDc) : nullptr;
-    BITMAPINFO bitmapInfo = {};
-    bitmapInfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bitmapInfo.bmiHeader.biWidth = width;
-    bitmapInfo.bmiHeader.biHeight = -height;
-    bitmapInfo.bmiHeader.biPlanes = 1;
-    bitmapInfo.bmiHeader.biBitCount = 32;
-    bitmapInfo.bmiHeader.biCompression = BI_RGB;
-    void* pixels = nullptr;
-    HBITMAP bitmap = screenDc ? CreateDIBSection(screenDc, &bitmapInfo,
-        DIB_RGB_COLORS, &pixels, nullptr, 0) : nullptr;
-    if (!screenDc || !memoryDc || !bitmap || !pixels) {
-        if (bitmap) DeleteObject(bitmap);
-        if (memoryDc) DeleteDC(memoryDc);
-        if (screenDc) ReleaseDC(nullptr, screenDc);
-        return false;
-    }
-
-    HFONT font = CreateFontW(-g_menuFontHeight, 0, 0, 0,
-                             FW_NORMAL, FALSE, TRUE, FALSE, DEFAULT_CHARSET,
-                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                             ANTIALIASED_QUALITY, DEFAULT_PITCH,
-                             L"Microsoft YaHei UI");
-    if (!font) {
-        DeleteObject(bitmap);
-        DeleteDC(memoryDc);
-        ReleaseDC(nullptr, screenDc);
-        return false;
-    }
-    HBITMAP oldBitmap = (HBITMAP)SelectObject(memoryDc, bitmap);
-    if (!oldBitmap || oldBitmap == HGDI_ERROR) {
-        DeleteObject(font);
-        DeleteObject(bitmap);
-        DeleteDC(memoryDc);
-        ReleaseDC(nullptr, screenDc);
-        return false;
-    }
-    HFONT oldFont = (HFONT)SelectObject(memoryDc, font);
-    if (!oldFont || oldFont == HGDI_ERROR) {
-        SelectObject(memoryDc, oldBitmap);
-        DeleteObject(font);
-        DeleteObject(bitmap);
-        DeleteDC(memoryDc);
-        ReleaseDC(nullptr, screenDc);
-        return false;
-    }
-    memset(pixels, 0, static_cast<size_t>(width) * height * sizeof(DWORD));
-    SetBkMode(memoryDc, TRANSPARENT);
-    SetTextColor(memoryDc, kLinkTextColor);
-    RECT textRect = {0, 0, width, height};
-    OffsetRect(&textRect, 0, CalculateTextVerticalOffset(
-        memoryDc, font, text, width, height));
-    DrawTextW(memoryDc, text, -1, &textRect,
-              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-    DWORD* bitmapPixels = static_cast<DWORD*>(pixels);
-    for (size_t i = 0, count = (size_t)width * height; i < count; ++i) {
-        // Alpha 1 is visually indistinguishable from transparent black but is
-        // still hit-testable. Any rendered text pixel remains fully opaque.
-        bitmapPixels[i] = (bitmapPixels[i] & 0x00FFFFFF)
-            ? (bitmapPixels[i] | 0xFF000000)
-            : 0x01000000;
-    }
-
-    POINT destination = {x, y};
-    POINT source = {0, 0};
-    SIZE size = {width, height};
-    BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-    const BOOL updated = UpdateLayeredWindow(window, screenDc, &destination,
-        &size, memoryDc, &source, 0, &blend, ULW_ALPHA);
-    SelectObject(memoryDc, oldFont);
-    SelectObject(memoryDc, oldBitmap);
-    DeleteObject(font);
-    DeleteObject(bitmap);
-    DeleteDC(memoryDc);
-    ReleaseDC(nullptr, screenDc);
-    ShowWindow(window, updated ? SW_SHOWNOACTIVATE : SW_HIDE);
-    return updated != FALSE;
-}
-
-static void CALLBACK LinkWindowEventCallback(HWINEVENTHOOK, DWORD, HWND window,
-                                              LONG, LONG, DWORD, DWORD) {
-    DWORD processId = 0;
-    GetWindowThreadProcessId(window, &processId);
-    if (processId == GetCurrentProcessId() && window != g_authorWindow &&
-        window != g_gitHubWindow && g_authorWindow)
-        PostMessageW(g_authorWindow, WM_APP + 1, 0, 0);
-}
-
-static LRESULT CALLBACK LinkWindowProc(HWND window, UINT message,
-                                       WPARAM wParam, LPARAM lParam) {
-    switch (message) {
-        case WM_APP + 1:
-            PositionLinkWindows();
-            return 0;
-        case WM_DISPLAYCHANGE:
-        case WM_DPICHANGED:
-            PositionLinkWindows();
-            return 0;
-        case WM_SETCURSOR:
-            SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32649)));
-            return TRUE;
-        case WM_LBUTTONUP:
-            if (window == g_authorWindow)
-                ShellExecuteW(nullptr, L"open", kAuthorUrl, nullptr, nullptr, SW_SHOWNORMAL);
-            else if (window == g_gitHubWindow)
-                ShellExecuteW(nullptr, L"open", kGitHubUrl, nullptr, nullptr, SW_SHOWNORMAL);
-            return 0;
-        case WM_ERASEBKGND:
-            return 1;
-        case WM_PAINT: {
-            PAINTSTRUCT paint = {};
-            BeginPaint(window, &paint);
-            EndPaint(window, &paint);
-            return 0;
-        }
-    }
-    return DefWindowProcW(window, message, wParam, lParam);
-}
-
-static BOOL CALLBACK FindMainToolbagWindow(HWND window, LPARAM resultValue) {
-    DWORD processId = 0;
-    GetWindowThreadProcessId(window, &processId);
-    if (processId != GetCurrentProcessId() || !IsWindowVisible(window) ||
-        GetWindow(window, GW_OWNER) != nullptr) return TRUE;
-    RECT bounds{};
-    if (!GetWindowRect(window, &bounds)) return TRUE;
-    const LONG width = bounds.right - bounds.left;
-    const LONG height = bounds.bottom - bounds.top;
-    const LONG64 area = static_cast<LONG64>(width) * height;
-    auto* candidate = reinterpret_cast<MainWindowCandidate*>(resultValue);
-    if (area > candidate->area) {
-        candidate->window = window;
-        candidate->area = area;
-    }
-    return TRUE;
-}
-
-static DWORD WINAPI RunLinkWindowThread(LPVOID) {
-    if (!g_toolbagMainThreadId) return 1;
-    for (int i = 0; i < 300 && !g_toolbagWindow; i++) {
-        MainWindowCandidate candidate;
-        EnumThreadWindows(g_toolbagMainThreadId, FindMainToolbagWindow,
-                          reinterpret_cast<LPARAM>(&candidate));
-        g_toolbagWindow = candidate.window;
-        if (!g_toolbagWindow) Sleep(100);
-    }
-    if (!g_toolbagWindow) return 1;
-
-    WNDCLASSW windowClass = {};
-    windowClass.lpfnWndProc = LinkWindowProc;
-    windowClass.hInstance = g_hookModule;
-    windowClass.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32649));
-    windowClass.lpszClassName = L"ToolbagChineseAuthorLink";
-    RegisterClassW(&windowClass);
-    // A normal child window is overdrawn by Toolbag's D3D swap chain. An owned,
-    // non-activating popup is composed above D3D while still following Toolbag.
-    g_authorWindow = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
-        windowClass.lpszClassName, kAuthorText, WS_POPUP | WS_VISIBLE,
-        0, 0, 1, 1, g_toolbagWindow, nullptr, g_hookModule, nullptr);
-    if (!g_authorWindow) return 2;
-    g_gitHubWindow = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
-        windowClass.lpszClassName, kGitHubText, WS_POPUP | WS_VISIBLE,
-        0, 0, 1, 1, g_toolbagWindow, nullptr, g_hookModule, nullptr);
-    if (!g_gitHubWindow) {
-        DestroyWindow(g_authorWindow);
-        g_authorWindow = nullptr;
-        return 3;
-    }
-    g_locationEventHook = SetWinEventHook(
-        EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr,
-        LinkWindowEventCallback, GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
-    g_minimizeEventHook = SetWinEventHook(
-        EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, nullptr,
-        LinkWindowEventCallback, GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
-    g_visibilityEventHook = SetWinEventHook(
-        EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE, nullptr, LinkWindowEventCallback,
-        GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
-    PositionLinkWindows();
-
-    MSG message;
-    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
-    }
-    if (g_locationEventHook) UnhookWinEvent(g_locationEventHook);
-    if (g_minimizeEventHook) UnhookWinEvent(g_minimizeEventHook);
-    if (g_visibilityEventHook) UnhookWinEvent(g_visibilityEventHook);
-    return 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -1180,20 +796,6 @@ static bool InstallMeasureHook(BYTE* target) {
 // Installation
 // ---------------------------------------------------------------------------
 static BOOL CALLBACK InitializeHooks(PINIT_ONCE, PVOID, PVOID*) {
-    wchar_t startupInfoName[96];
-    swprintf_s(startupInfoName, L"Local\\ToolbagChineseStartup_%lu",
-               GetCurrentProcessId());
-    HANDLE startupMapping = OpenFileMappingW(FILE_MAP_READ, FALSE,
-                                             startupInfoName);
-    if (startupMapping) {
-        const DWORD* sharedMainThreadId = static_cast<const DWORD*>(
-            MapViewOfFile(startupMapping, FILE_MAP_READ, 0, 0, sizeof(DWORD)));
-        if (sharedMainThreadId) {
-            g_toolbagMainThreadId = *sharedMainThreadId;
-            UnmapViewOfFile(sharedMainThreadId);
-        }
-        CloseHandle(startupMapping);
-    }
     if (!LoadDictionary()) return TRUE;
     // Patched font functions retain callback addresses for the host lifetime.
     HMODULE pinned = nullptr;
@@ -1234,10 +836,6 @@ static BOOL CALLBACK InitializeHooks(PINIT_ONCE, PVOID, PVOID*) {
             (void)measureReady;
         }
     }
-
-    HANDLE linkWindows = CreateThread(nullptr, 0, RunLinkWindowThread,
-                                      nullptr, 0, nullptr);
-    if (linkWindows) CloseHandle(linkWindows);
 
     return TRUE;
 }

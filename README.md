@@ -2,7 +2,7 @@
 
 当前仅提供 **Inno Setup 安装器**，文件名为 `ToolbagChineseInstaller.exe`。安装、更新、迁移及卸载说明见 [安装指南](docs/installer.md)。卸载请使用 Windows“已安装的应用”，不再使用旧安装器。
 
-当前安装包：**1.0.4**。
+当前安装包：**1.1.5**。
 
 适用于 Windows 版 **Marmoset Toolbag 5** 的非官方简体中文补丁。安装后通过“Toolbag 中文版”启动，即可使用中文界面，同时保留 Toolbag 原有的命令、快捷键和工程数据。
 
