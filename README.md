@@ -1,8 +1,12 @@
 # 八猴 5 简体中文补丁
 
+[下载正式版 v1.1.7](https://github.com/iillya/ToolbagChinese/releases/tag/v1.1.7)
+
+安装前请保存工程。软件运行时，只要补丁文件可安全写入就能继续安装，重启软件后生效。仅在文件确实被占用且确认对应进程时，安装器才会询问是否强制关闭。工程关联失败时可用中文快捷方式启动。
+
 当前仅提供 **Inno Setup 安装器**，文件名为 `ToolbagChineseInstaller.exe`。安装、更新、迁移及卸载说明见 [安装指南](docs/installer.md)。卸载请使用 Windows“已安装的应用”，不再使用旧安装器。
 
-当前安装包：**1.1.5**。
+当前安装包：**1.1.7**。
 
 适用于 Windows 版 **Marmoset Toolbag 5** 的非官方简体中文补丁。安装后通过“Toolbag 中文版”启动，即可使用中文界面，同时保留 Toolbag 原有的命令、快捷键和工程数据。
 
@@ -59,7 +63,7 @@ Toolbag安装目录\ChineseLauncher\ToolbagChineseLauncher.exe
 
 ## 更新汉化
 
-安装新版前先关闭 Toolbag，然后运行新版安装器并再次按向导点击“安装”。安装器会检查必要文件，并在失败时尽量恢复安装前状态。
+安装新版前建议先关闭 Toolbag，然后运行新版安装器并再次按向导点击“安装”。安装器会检查必要文件，并在失败时尽量恢复安装前状态。
 
 ## 卸载与恢复原版
 
@@ -79,7 +83,7 @@ Toolbag安装目录\ChineseLauncher\ToolbagChineseLauncher.exe
 
 ### 提示 Toolbag 正在运行或文件被占用
 
-保存并正常退出 Toolbag。如果仍有后台进程，请先保存并正常退出后重试，安装器不会强行关闭进程。
+保存并正常退出 Toolbag。如果仍有后台进程，请先保存并正常退出后重试，强制关闭前请保存工程。
 
 ### 启动器提示 Hook 安装失败
 

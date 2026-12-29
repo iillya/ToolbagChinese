@@ -14,6 +14,7 @@
 #include "association_user.h"
 
 #include "install_process.h"
+#include "install_paths.h"
 
 namespace {
 struct Handle {
@@ -104,6 +105,14 @@ std::wstring interactiveSid() {
 #include "association_proxy.h"
 #include "legacy.h"
 
+extern "C" __declspec(dllexport) BOOL __stdcall CheckInstallCleanupTree(const wchar_t* directory) {
+    try {
+        if (InstallPaths::inspect(directory, true, false)) return FALSE;
+        unsigned count = 0;
+        return safeTree(std::filesystem::path(directory), 0, count);
+    } catch (...) { return FALSE; }
+}
+
 extern "C" __declspec(dllexport) BOOL __stdcall CheckTargetEx(
     const wchar_t* directory, BOOL checkVersion, BOOL checkRunning, wchar_t* message, unsigned capacity) {
     if (message && capacity) message[0] = L'\0';
@@ -111,13 +120,14 @@ extern "C" __declspec(dllexport) BOOL __stdcall CheckTargetEx(
         const std::wstring root(directory ? directory : L"");
         if (!safePath(root)) return fail(L"请选择本地磁盘上真实存在、无目录链接的 Toolbag 目录。", message, capacity);
         unsigned count = 0;
-        if (!safeTree(std::filesystem::path(root) / L"ChineseLauncher", 0, count))
-            return fail(L"ChineseLauncher 内含目录链接、不可访问文件或超出检查上限，已停止操作。", message, capacity);
+        if (!InstallPaths::coreDirectories(root) ||
+            (!checkVersion && !safeTree(std::filesystem::path(root) / L"ChineseLauncher", 0, count)))
+            return fail(L"ChineseLauncher 的必要路径或安装记录不安全，请检查链接和访问权限。", message, capacity);
         if (checkVersion) {
             if (!regularFile(root + L"\\" + hostName(root)) || !amd64(root + L"\\" + hostName(root)))
                 return fail(L"请选择包含 x64 toolbag.exe 的软件目录，不要选择 ChineseLauncher 子目录。", message, capacity);
         }
-        if (!productExtraPaths(root)) return fail(L"字体目录缺失或含有文件链接，已停止操作。", message, capacity);
+        if (!checkVersion && !productExtraPaths(root)) return fail(L"字体目录异常，无法安全恢复原字体。", message, capacity);
         if (checkRunning && !hostStopped(root))
             return fail(L"Toolbag 或中文启动器正在运行，或无法确认进程状态。请保存工程并正常退出后重试。", message, capacity);
         return TRUE;
@@ -224,14 +234,25 @@ extern "C" __declspec(dllexport) BOOL __stdcall RemoveProxy(
 
 // Fixed, product-owned font destinations only. Copy to a sibling temporary file
 // before replacement: disk-full/locked-file failures leave the old font intact.
+extern "C" __declspec(dllexport) BOOL __stdcall CheckFontSetupPaths(const wchar_t* directory) {
+    try {
+        if (!directory || !safePath(directory)) return FALSE;
+        const std::wstring root(directory);
+        const auto backup = root + L"\\ChineseLauncher\\.inno\\font-backups\\";
+        if (!productExtraPaths(root) || !hostStopped(root)) return FALSE;
+        for (const auto* name : {L"notosans_chinese.slug", L"segoeui.slug", L"selawik.slug"}) {
+            if (InstallPaths::inspect((backup + name).c_str(), false, false)) return FALSE;
+        }
+        return TRUE;
+    } catch (...) { return FALSE; }
+}
+
 extern "C" __declspec(dllexport) BOOL __stdcall ReplaceFont(
     const wchar_t* directory, unsigned index, BOOL restore, wchar_t* message, unsigned capacity) {
     try {
         if (!directory || index >= 3 || std::wstring(kProductId) != L"ToolbagChinese") return FALSE;
         const std::wstring root(directory);
-        unsigned count = 0;
-        if (!safePath(root) || !productExtraPaths(root) ||
-            !safeTree(std::filesystem::path(root) / L"ChineseLauncher", 0, count) || !hostStopped(root))
+        if (!CheckFontSetupPaths(directory))
             return fail(L"字体目录或进程状态已变化，未替换字体。", message, capacity);
         const wchar_t* names[] = {L"notosans_chinese.slug", L"segoeui.slug", L"selawik.slug"};
         const auto target = root + L"\\data\\gui\\font\\" + names[index];
